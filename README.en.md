@@ -12,7 +12,7 @@ The rendering and drawings in the trailer come from a real project. The project,
 
 Built for interior designer Alena Zhernovaya, the portal organizes drawings, photos, videos and material schedules by project stage. Administrators share selected documents. Clients can review files in a browser, annotate a specific detail on a plan and see the status of each decision. Project administration is available in the browser and in a macOS app.
 
-Administrators can also share agreed or formally approved drawings and material documentation with specialist consultants and contractors. Those granted download permission can save the files locally and use them in their work during project delivery.
+An administrator invites participants by email and sets permissions for each person and project. For example, a client can mark the preferred position of a socket on a drawing and agree to the revised design. The electrician can then receive just the approved plan to download for use on site. Administrators can also share agreed drawings and material schedules with specialist consultants and contractors.
 
 ## Architecture and stack
 
@@ -20,7 +20,10 @@ Administrators can also share agreed or formally approved drawings and material 
 | --- | --- |
 | Interface | HTML, CSS and JavaScript. Responsive file gallery, PDF and image previews, drawing annotations and role-specific actions. |
 | macOS | Packaged launcher with a local Python helper and a browser-based interface. |
-| Backend | Node.js 20 HTTP API. The server validates the session, project access and permissions for each file. |
+| Backend | Node.js 20 HTTP API. On each protected request, the server checks the session and the permission required for the requested action. |
+| Accounts and authentication | Single-use email invitations. Node.js hashes passwords set through the portal with `scrypt` and a random salt per password, then compares hashes in constant time. The portal rate-limits sign-in attempts and password reset requests. |
+| Browser sessions | Signed JSON Web Tokens (JWTs) with an expiry time. Over HTTPS the session cookie uses `Secure`, `HttpOnly` and `SameSite=Lax`. The server also checks the origin of state-changing browser requests to guard against CSRF. |
+| Authorization | Separate administrator and participant accounts. The API combines a participant’s role in each project with permissions for the project, individual files and material folders. |
 | Persistence | PostgreSQL 16 stores project records, grants, comments and approval status. Uploads and previews use separate persistent file storage. |
 | Documents | PDF.js in the browser. Poppler and ImageMagick for server-generated previews. |
 | Email | Microsoft 365 via Microsoft Graph and OAuth 2.0 for invitations, password resets and notifications. |
@@ -32,9 +35,34 @@ Administrators can also share agreed or formally approved drawings and material 
 
 ## Authentication and access
 
-- An administrator grants access and invites a client by email. A time-limited, single-use link lets the client set their own password.
-- Passwords are hashed with scrypt and a unique salt. The browser uses a signed session token in an HttpOnly cookie. Sign-in attempts are rate-limited. Password recovery uses a time-limited link sent to the address on the account.
-- The API checks current permissions even when a file or preview is opened from a direct link. Administrators can grant viewing, printing or downloading for individual files. Revocation also applies to previously saved links.
+### Invitations, sign-in and account recovery
+
+1. **Invitation.** An administrator assigns a participant to a project and sends a single-use link to the email address on file. The link expires after seven days. Redeeming it demonstrates possession of the link. The portal does not verify the recipient’s legal identity.
+2. **Activation.** When the participant sets a password, the server rechecks that the invitation is valid and unused, the account is active and at least one project grant remains. Activation invalidates the link and starts the first session.
+3. **Subsequent sign-ins.** Participants use their email address and password. The server checks the session signature, expiry and current account status. After a password change, the server rejects older sessions on the next protected request.
+4. **Password recovery.** The reset request returns the same message whether or not an account exists. For eligible accounts, the portal sends a signed link that expires after 30 minutes. A successful reset invalidates earlier reset links and requires a fresh sign-in.
+
+### Who can make each decision?
+
+| Participant | Permissions within a project |
+| --- | --- |
+| Administrator | Grants and revokes access to selected documents or an entire project and gives final approval. |
+| Client | Can comment on and mark up accessible drawings, agree to individual files or material selections and withdraw that agreement until final approval. |
+| Consultant or contractor | Can ask questions directly on shared drawings. Permission to download a drawing does not confer authority to sign off on the client’s behalf. |
+
+The two file access levels are **view** and **view, print and download**. The API checks current permissions even when someone follows a direct link to a file or preview from an email.
+
+Removing access to one project leaves other project grants intact. Disabling an account or revoking its last project grant causes the server to reject an existing session on the next protected request.
+
+### Security assessment and limitations
+
+**Document access.** Restricting each participant’s access and checking individual files on the server support the [OWASP principle of least privilege](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html). Automated HTTP tests check that saved links stop working after access is revoked. The portal cannot recall copies already saved or prevent screenshots in view mode.
+
+**Account security.** Password sign-in is single-factor. The activation email does not supply a second factor, so this sign-in flow falls short of Authentication Assurance Level 2 (AAL2) in [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html).
+
+**Next steps.** The priority is phishing-resistant multi-factor authentication for administrators, such as a passkey that requires a PIN or biometric check on the device. Further improvements would include screening new passwords against a list of compromised passwords and aligning the [scrypt work factors with OWASP guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt).
+
+*This assessment covers application code and automated tests. An independent security audit was outside its scope.*
 
 ## Operations and recovery
 

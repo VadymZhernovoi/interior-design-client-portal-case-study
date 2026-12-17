@@ -12,7 +12,7 @@ Die Visualisierung und die Zeichnungen im Trailer stammen aus einem realen Proje
 
 Das Portal für die Interior-Designerin Alena Zhernovaya bündelt Pläne, Fotos, Videos und Materiallisten nach Projektphase. Die Administration stellt ausgewählte Unterlagen bereit. Kundinnen und Kunden können Dateien im Browser ansehen, eine Stelle im Plan direkt markieren und den Stand der Abstimmung nachvollziehen. Die Projektverwaltung steht im Browser und in einer macOS-App zur Verfügung.
 
-Die Administration kann abgestimmte oder endgültig freigegebene Zeichnungen und Materialunterlagen auch mit Fachplanern und ausführenden Betrieben teilen. Mit Downloadberechtigung können diese die Dateien lokal speichern und bei der Umsetzung des Projekts als Arbeitsgrundlage nutzen.
+Die Administration lädt Projektbeteiligte per E-Mail ein und legt die Rechte für jede Person und jedes Projekt einzeln fest. So kann eine Kundin die gewünschte Position einer Steckdose im Plan markieren und dem überarbeiteten Entwurf zustimmen. Der Elektriker erhält nur den endgültig freigegebenen Plan zum Download für die Baustelle. Auch abgestimmte Zeichnungen und Materiallisten lassen sich gezielt mit Fachplanern und ausführenden Betrieben teilen.
 
 ## Architektur und Stack
 
@@ -20,7 +20,10 @@ Die Administration kann abgestimmte oder endgültig freigegebene Zeichnungen und
 | --- | --- |
 | Oberfläche | HTML, CSS und JavaScript. Responsive Dateigalerie, PDF- und Bildvorschau, Planmarkierungen und rollenabhängige Aktionen. |
 | macOS | App-Startpaket mit lokalem Python-Hilfsdienst und browserbasierter Oberfläche. |
-| Backend | Node.js 20 mit HTTP-API. Serverseitige Prüfung von Sitzung, Projektzugriff und Berechtigung pro Datei. |
+| Backend | Node.js 20 mit HTTP-API. Der Server prüft bei jedem geschützten Zugriff die Sitzung und die Berechtigung für die angeforderte Aktion. |
+| Konten und Anmeldung | Einmalige Einladungslinks per E-Mail. Für im Portal gesetzte Passwörter nutzt Node.js `scrypt` mit einem zufälligen Salt pro Passwort und einen zeitkonstanten Hashvergleich. Das Portal begrenzt Anmeldeversuche und Anfragen zum Zurücksetzen des Passworts. |
+| Sitzungen im Browser | Signierte JSON Web Tokens (JWT) mit Ablaufzeit. Bei HTTPS setzt das Portal ein Cookie mit `Secure`, `HttpOnly` und `SameSite=Lax`. Bei Änderungen über den Browser prüft der Server zusätzlich die Herkunft der Anfrage zum Schutz vor CSRF. |
+| Autorisierung | Getrennte Konten für Administration und Projektbeteiligte. Die API verknüpft die Funktion einer Person im Projekt mit den Zugriffsrechten für das Projekt, einzelne Dateien und Materialordner. |
 | Persistenz | PostgreSQL 16 für Projektdaten, Zugriffsrechte, Kommentare und Freigabestatus. Uploads und Vorschaudateien liegen in einem separaten, persistenten Dateispeicher. |
 | Dokumente | PDF.js im Browser. Poppler und ImageMagick für serverseitig erzeugte Vorschauen. |
 | E-Mail | Microsoft 365 über Microsoft Graph und OAuth 2.0 für Einladungen, Rücksetzungen und Benachrichtigungen. |
@@ -32,9 +35,34 @@ Die Administration kann abgestimmte oder endgültig freigegebene Zeichnungen und
 
 ## Anmeldung und Zugriff
 
-- Die Administration vergibt Zugriff und lädt Kundinnen und Kunden per E-Mail ein. Über einen zeitlich begrenzten Einmal-Link legen sie ihr eigenes Passwort fest.
-- Passwörter werden mit scrypt und individuellem Salt gehasht. Nach der Anmeldung nutzt der Browser ein signiertes Sitzungstoken in einem geschützten HttpOnly-Cookie. Anmeldeversuche sind begrenzt. Die Wiederherstellung erfolgt über einen zeitlich begrenzten Link an die hinterlegte Adresse.
-- Die API prüft die aktuellen Rechte auch beim direkten Aufruf einer Datei oder Vorschau. Die Administration kann einzelne Dateien zum Ansehen, Drucken oder Herunterladen freigeben. Ein Widerruf greift auch bei bereits gespeicherten Links.
+### Einladung, Anmeldung und Kontowiederherstellung
+
+1. **Einladung.** Die Administration ordnet einer Person ein Projekt zu und sendet einen einmal verwendbaren Link an die hinterlegte E-Mail-Adresse. Der Link ist sieben Tage gültig. Die Aktivierung bestätigt, dass die Person Zugriff auf den Link hat. Ihre Identität prüft das Portal dabei nicht unabhängig.
+2. **Aktivierung.** Beim Speichern des selbst gewählten Passworts prüft der Server erneut, ob die Einladung gültig und unbenutzt ist, das Konto aktiv ist und noch mindestens eine Projektberechtigung besteht. Mit der Aktivierung entwertet er den Link und startet die erste Sitzung.
+3. **Weitere Anmeldungen.** Eingeladene Personen melden sich mit E-Mail-Adresse und Passwort an. Der Server prüft die Signatur und Ablaufzeit der Sitzung sowie den aktuellen Kontostatus. Nach einer Passwortänderung weist er ältere Sitzungen beim nächsten geschützten Zugriff zurück.
+4. **Passwort vergessen.** Die Antwort auf die Anfrage lässt offen, ob ein Konto existiert. Für berechtigte Konten versendet das Portal einen signierten Link, der 30 Minuten gültig ist. Nach dem Zurücksetzen verfallen ältere Links und die Person meldet sich mit dem neuen Passwort an.
+
+### Wer darf welche Entscheidung treffen?
+
+| Beteiligte | Rechte im jeweiligen Projekt |
+| --- | --- |
+| Administration | Vergibt und entzieht Zugriffsrechte, wählt einzelne Unterlagen oder das gesamte Projekt aus und erteilt die endgültige Freigabe. |
+| Kundinnen und Kunden | Können zugängliche Pläne kommentieren und markieren, einzelnen Dateien oder Positionen einer Materialliste zustimmen und ihre Zustimmung bis zur endgültigen Freigabe zurückziehen. |
+| Fachplaner und ausführende Betriebe | Können zu den für sie freigegebenen Plänen Rückfragen direkt in der Zeichnung stellen. Auch mit Downloadrecht können sie keine Zustimmung im Namen der Kundschaft erteilen. |
+
+Für einzelne Dateien gibt es die Stufen **Ansehen** und **Ansehen mit Druck und Download**. Die API prüft die aktuellen Rechte auch beim direkten Aufruf einer Datei oder Vorschau über einen Link aus einer E-Mail.
+
+Entzieht die Administration den Zugriff auf ein Projekt, bleiben andere Projektberechtigungen erhalten. Sperrt sie das Konto oder entzieht die letzte Projektberechtigung, weist der Server auch eine bestehende Sitzung beim nächsten geschützten Zugriff zurück.
+
+### Sicherheit und Grenzen
+
+**Dokumentenzugriff.** Die gezielte Vergabe von Rechten und die Prüfung jeder Datei durch die API unterstützen das [Prinzip der geringsten Rechte nach OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html). Automatisierte HTTP-Tests prüfen, dass gespeicherte Links nach einem Widerruf keinen Zugriff mehr gewähren. Bereits gespeicherte Kopien bleiben außerhalb der Kontrolle des Portals. Auch im Ansichtsmodus sind Bildschirmaufnahmen möglich.
+
+**Kontoschutz.** Bei der Anmeldung dient allein das Passwort als Faktor. Die Aktivierung per E-Mail zählt dafür nicht als zweiter Faktor. Damit erreicht die Anmeldung das in [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) beschriebene Sicherheitsniveau AAL2 nicht.
+
+**Nächste Schritte.** Für die Administration hat eine phishingresistente Mehrfaktor-Authentifizierung Priorität, etwa per Passkey mit verpflichtender PIN oder Biometrie am Gerät. Weitere Maßnahmen wären ein Abgleich neuer Passwörter mit einer Sperrliste kompromittierter Passwörter und eine Anpassung der [scrypt-Parameter an die OWASP-Empfehlungen](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt).
+
+*Grundlage dieser Einschätzung sind der Anwendungscode und automatisierte Tests. Ein unabhängiges Sicherheitsaudit war nicht Teil der Prüfung.*
 
 ## Betrieb und Wiederherstellung
 
